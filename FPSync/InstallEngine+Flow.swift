@@ -178,9 +178,10 @@ extension InstallEngine {
             onEvent(.progress(1.0))
             try checkCancelled()
 
-            // AFC connection is kept for auth files and IPA staging.
-            let afc = try transport.afcClient()
-            defer { afc_client_free(afc) }
+            // AFC is opened per stage, never kept across the authorization:
+            // AirTraffic drops any `com.apple.afc` link that was already open
+            // when the ATC sync session starts (`peer closed connection` on the
+            // first read of `/AirFair/sync/afsync.rq`).
 
             // MARK: - Authorize
             let skipAuth = source != .reauthorize && configuration.skipAuthorization
@@ -192,7 +193,7 @@ extension InstallEngine {
                 onEvent(.progress(1.0))
                 try checkCancelled()
             } else {
-                try performAuthorization(transport: transport, afc: afc,
+                try performAuthorization(transport: transport,
                                          udid: udid, fpCert: fpCert, fpDeviceType: fpDeviceType,
                                          keyTypeSupport: keyTypeSupport,
                                          authProvider: configuration.authProvider,
@@ -257,6 +258,10 @@ extension InstallEngine {
 
             // MARK: - Upload
             stageEvent(.upload, L("正在上传安装包…"))
+            // Fresh link for staging: any AFC opened before the sync session is
+            // gone by now, so it is opened after authorization finishes.
+            let afc = try transport.afcClient()
+            defer { afc_client_free(afc) }
             AfcIO.makeDirectory(client: afc, path: "/PublicStaging")
             // 固定文件名：先删掉上次异常退出可能留下的同名包，再上传。
             let remotePath = "/PublicStaging/fpsync-staging.ipa"
@@ -311,7 +316,7 @@ extension InstallEngine {
             } catch let failure as InstallFailure where skipAuth && isKeybagMismatch(failure.message) {
                 log(L("安装提示 keybag 授权不匹配，回退完整授权同步后重试"))
                 stageEvent(.install, L("授权失效，正在重新授权并重试…"))
-                try performAuthorization(transport: transport, afc: afc,
+                try performAuthorization(transport: transport,
                                          udid: udid, fpCert: fpCert, fpDeviceType: fpDeviceType,
                                          keyTypeSupport: keyTypeSupport,
                                          authProvider: configuration.authProvider,
@@ -351,7 +356,7 @@ extension InstallEngine {
     /// and writes the device keybag authorization. `announceProgress` is false
     /// when retrying from inside the install stage after a stale-keybag error.
     private static func performAuthorization(transport: DeviceTransport,
-                                             afc: OpaquePointer, udid: String,
+                                             udid: String,
                                              fpCert: Data, fpDeviceType: UInt32,
                                              keyTypeSupport: UInt32,
                                              authProvider: InstallEngine.AuthProvider,
@@ -392,8 +397,28 @@ extension InstallEngine {
         progress(0.5)
         try checkCancelled()
 
-        let rq = try AfcIO.readFile(client: afc, path: "/AirFair/sync/afsync.rq")
-        let rqSig = try AfcIO.readFile(client: afc, path: "/AirFair/sync/afsync.rq.sig")
+        // AFC for the auth files is opened only now: AirTraffic closes any
+        // `com.apple.afc` link that predates the sync session, which is what the
+        // `peer closed connection` on `afsync.rq` showed. One reopen is allowed
+        // because the link can also drop right as the session settles.
+        var syncAfc = try transport.afcClient()
+        defer { afc_client_free(syncAfc) }
+        var afcReopens = 0
+        func withAfc<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+            while true {
+                do { return try body(syncAfc) }
+                catch {
+                    afcReopens += 1
+                    guard afcReopens <= 2 else { throw error }
+                    log(String(format: LD("AFC 连接被设备关闭，重开后重试（第 %d 次）"), Int(afcReopens)))
+                    afc_client_free(syncAfc)
+                    syncAfc = try transport.afcClient()
+                }
+            }
+        }
+
+        let rq = try withAfc { try AfcIO.readFile(client: $0, path: "/AirFair/sync/afsync.rq") }
+        let rqSig = try withAfc { try AfcIO.readFile(client: $0, path: "/AirFair/sync/afsync.rq.sig") }
         log(String(format: L("读取 afsync.rq=%d 字节，afsync.rq.sig=%d 字节"), Int(rq.count), Int(rqSig.count)))
         progress(0.65)
 
@@ -406,8 +431,8 @@ extension InstallEngine {
         log(String(format: L("step3 通过：afsync.rs=%d 字节，afsync.rs.sig=%d 字节"), Int(step3.rs.count), Int(step3.rsSig.count)))
         progress(0.8)
 
-        try AfcIO.writeFile(client: afc, path: "/AirFair/sync/afsync.rs", data: step3.rs)
-        try AfcIO.writeFile(client: afc, path: "/AirFair/sync/afsync.rs.sig", data: step3.rsSig)
+        try withAfc { try AfcIO.writeFile(client: $0, path: "/AirFair/sync/afsync.rs", data: step3.rs) }
+        try withAfc { try AfcIO.writeFile(client: $0, path: "/AirFair/sync/afsync.rs.sig", data: step3.rsSig) }
         log(L("已写入 /AirFair/sync/afsync.rs 与 .sig"))
 
         switch AtcHandshake.finishSync(connection: atcConnection, cancelToken: cancelToken, log: log) {
