@@ -421,6 +421,14 @@ final class DeviceTransport {
         return afc
     }
 
+    /// ATC / AFC / installation_proxy are all served by AirTraffic, which drops
+    /// a link from a host that has no heartbeat connection open. Classic
+    /// lockdown starts it once and keeps it; RSD does not need one.
+    @discardableResult
+    func ensureHeartbeat(log heartbeatLog: @escaping (String) -> Void) -> Bool {
+        lockdown?.ensureHeartbeat(log: heartbeatLog) ?? true
+    }
+
     /// ATC plus the RSD check-in label the caller must run first (nil when the
     /// connection is a classic lockdown service and needs no check-in).
     func atcConnection(log: @escaping (String) -> Void) throws

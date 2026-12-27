@@ -163,6 +163,10 @@ extension InstallEngine {
             defer { transport.close() }
             try checkCancelled()
             log(String(format: LD("配对隧道已就绪：%@"), transport.summary))
+            // Heartbeat before anything AirTraffic serves: 1.1.5 showed that a
+            // `com.apple.afc` link opened with no heartbeat is closed on its
+            // very first request (after a successful TLS handshake).
+            transport.ensureHeartbeat(log: log)
             onEvent(.progress(0.5))
 
             // Device info: classic lockdown values or the RSD lockdown client.
