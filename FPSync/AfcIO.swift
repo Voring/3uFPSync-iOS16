@@ -75,8 +75,10 @@ enum AfcIO {
         }
     }
 
-    static func openWrite(client: OpaquePointer, path: String) throws -> WriteHandle {
+    static func openWrite(client: OpaquePointer, path: String,
+                          log: ((String) -> Void)? = nil) throws -> WriteHandle {
         var file: OpaquePointer? = nil
+        log?(String(format: L("AFC 打开写入 %@"), String(path)))
         if let err = path.withCString({ afc_file_open(client, $0, AfcWrOnly, &file) }) {
             let detail = describe(err)
             idevice_error_free(err)
@@ -109,15 +111,31 @@ enum AfcIO {
         }
     }
 
-    static func makeDirectory(client: OpaquePointer, path: String) {
+    /// Returns the error detail instead of swallowing it: a dead AFC link used
+    /// to surface only several calls later, at whatever operation happened to
+    /// be the first one that threw.
+    @discardableResult
+    static func makeDirectory(client: OpaquePointer, path: String,
+                              log: ((String) -> Void)? = nil) -> String? {
         if let err = path.withCString({ afc_make_directory(client, $0) }) {
+            let detail = describe(err)
             idevice_error_free(err)
+            log?(String(format: L("AFC 建目录失败 %@：%@"), String(path), String(detail)))
+            return detail
         }
+        log?(String(format: L("AFC 建目录完成 %@"), String(path)))
+        return nil
     }
 
-    static func remove(client: OpaquePointer, path: String) {
+    @discardableResult
+    static func remove(client: OpaquePointer, path: String,
+                       log: ((String) -> Void)? = nil) -> String? {
         if let err = path.withCString({ afc_remove_path(client, $0) }) {
+            let detail = describe(err)
             idevice_error_free(err)
+            log?(String(format: L("AFC 删除失败 %@：%@"), String(path), String(detail)))
+            return detail
         }
+        return nil
     }
 }

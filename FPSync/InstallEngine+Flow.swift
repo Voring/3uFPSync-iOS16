@@ -260,40 +260,88 @@ extension InstallEngine {
             stageEvent(.upload, L("正在上传安装包…"))
             // Fresh link for staging: any AFC opened before the sync session is
             // gone by now, so it is opened after authorization finishes.
-            let afc = try transport.afcClient()
+            var afc = try transport.afcClient()
             defer { afc_client_free(afc) }
-            AfcIO.makeDirectory(client: afc, path: "/PublicStaging")
+            func reopenAfc(_ reason: String) throws {
+                log(String(format: LD("AFC 链路已断（%@），重开一条"), reason))
+                afc_client_free(afc)
+                afc = try transport.afcClient()
+            }
+
+            // Probe first: on iOS 16 the staging path can be refused while
+            // `/AirFair/sync` writes are fine, and a dead AFC link only shows up
+            // as a `peer closed` on whichever call happens to be the first.
+            if let detail = AfcIO.makeDirectory(client: afc, path: "/PublicStaging", log: log) {
+                log(String(format: LD("建 /PublicStaging 返回 %@（已存在时属正常）"), detail))
+            }
+            let probePath = "/PublicStaging/.fpsync-probe"
+            var probeOK = false
+            for attempt in 1...2 {
+                do {
+                    let probe = try AfcIO.openWrite(client: afc, path: probePath)
+                    AfcIO.close(handle: probe)
+                    AfcIO.remove(client: afc, path: probePath)
+                    log(String(format: L("AFC /PublicStaging 可写（探针第 %d 次成功）"), Int(attempt)))
+                    probeOK = true
+                    break
+                } catch {
+                    log(String(format: L("AFC /PublicStaging 探针第 %d 次失败：%@"),
+                               Int(attempt), String(describing: error)))
+                    if attempt == 1 {
+                        try? reopenAfc("探针失败")
+                    }
+                }
+            }
+            if !probeOK {
+                throw InstallFailure(message: L("/PublicStaging 不可写：设备一直在关闭 AFC 链路"))
+            }
+
             // 固定文件名：先删掉上次异常退出可能留下的同名包，再上传。
             let remotePath = "/PublicStaging/fpsync-staging.ipa"
-            AfcIO.remove(client: afc, path: remotePath)
+            AfcIO.remove(client: afc, path: remotePath, log: log)
             defer { AfcIO.remove(client: afc, path: remotePath) }
 
-            let writeHandle = try AfcIO.openWrite(client: afc, path: remotePath)
-            var closed = false
-            defer { if !closed { AfcIO.close(handle: writeHandle) } }
             let fileHandle = try FileHandle(forReadingFrom: ipaToInstall)
             defer { try? fileHandle.close() }
             let total = (try? ipaToInstall.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            var sent = 0
-            var lastLoggedMB = -1
-            log(String(format: LD("开始上传：%d 字节 → %@"), Int(total), String(remotePath)))
-            while true {
-                try checkCancelled()
-                let chunk = try fileHandle.read(upToCount: 64 * 1024) ?? Data()
-                if chunk.isEmpty { break }
-                try AfcIO.write(handle: writeHandle, data: chunk, checkCancelled: checkCancelled)
-                sent += chunk.count
-                if total > 0 {
-                    onEvent(.progress(min(1, Double(sent) / Double(total))))
+
+            func uploadWholeFile() throws -> Int {
+                AfcIO.remove(client: afc, path: remotePath, log: log)
+                let writeHandle = try AfcIO.openWrite(client: afc, path: remotePath, log: log)
+                var closed = false
+                defer { if !closed { AfcIO.close(handle: writeHandle) } }
+                try fileHandle.seek(toOffset: 0)
+                var sent = 0
+                var lastLoggedMB = -1
+                log(String(format: LD("开始上传：%d 字节 → %@"), Int(total), String(remotePath)))
+                while true {
+                    try checkCancelled()
+                    let chunk = try fileHandle.read(upToCount: 64 * 1024) ?? Data()
+                    if chunk.isEmpty { break }
+                    try AfcIO.write(handle: writeHandle, data: chunk, checkCancelled: checkCancelled)
+                    sent += chunk.count
+                    if total > 0 {
+                        onEvent(.progress(min(1, Double(sent) / Double(total))))
+                    }
+                    let mb = sent / (1024 * 1024)
+                    if mb != lastLoggedMB {
+                        lastLoggedMB = mb
+                        log(String(format: L("已上传 %d MB / %d MB"), Int(mb), Int(max(1, total / (1024 * 1024)))))
+                    }
                 }
-                let mb = sent / (1024 * 1024)
-                if mb != lastLoggedMB {
-                    lastLoggedMB = mb
-                    log(String(format: L("已上传 %d MB / %d MB"), Int(mb), Int(max(1, total / (1024 * 1024)))))
-                }
+                AfcIO.close(handle: writeHandle)
+                closed = true
+                return sent
             }
-            AfcIO.close(handle: writeHandle)
-            closed = true
+
+            var sent = 0
+            do {
+                sent = try uploadWholeFile()
+            } catch {
+                log(String(format: L("上传中断，重开 AFC 后从头再传一次：%@"), String(describing: error)))
+                try reopenAfc("上传中断")
+                sent = try uploadWholeFile()
+            }
             log(String(format: L("上传完成：%d 字节 → %@"), Int(sent), String(remotePath)))
             onEvent(.progress(1.0))
             try checkCancelled()

@@ -1,5 +1,6 @@
-1.1.4(1) — AFC 改在同步会话之后才开，修 afsync.rq 被设备断开
+1.1.5(1) — 上传阶段先探针再传，AFC 断开自动重开
 
-- 修 1.1.3 真机上 `打开 /AirFair/sync/afsync.rq 失败：peer closed connection without sending TLS close_notify`：授权用的 `com.apple.afc` 原先在 step2 之前就建立，AirTraffic 在 ATC 同步会话开始时会把这条旧链路断掉。现在 AFC 在 `ReadyForSync` 之后才新建，读 `afsync.rq` / `.sig` 与写 `afsync.rs` / `.sig` 都走它，被断开时自动重开一次再重试。
-- 上传安装包用的 AFC 同样在授权结束后新建，不再复用授权前的那条。
-- 不变：ATC 自写 TLS（1.1.3 已验证可完成 startup 四条命令与 `ReadyForSync`）、i4 / 3uTools 双通道、heartbeat 先于 ATC。
+- 真机 1.1.4 日志：授权整条已通（step2 → ATC → afsync.rq 1605 字节 → step3 → 写入 afsync.rs 13181 字节 → SyncFinished → auth numbers 1…37），改为授权后上传失败：打开 `/PublicStaging/fpsync-staging.ipa` 写入时报 `peer closed connection`。
+- 修法：上传前先对 `/PublicStaging` 做一次探针写（建空文件再删），确认这条 AFC 可写；探针或上传中断时重开一条 AFC 再试（上传会从头重传一次）。
+- 诊断：`makeDirectory` / `remove` 不再吞错误，AFC 的建目录、删除、打开写入都打日志，先暴露第一次出错的那一步。
+- 不变：授权段（AFC 在 `ReadyForSync` 后新建）与 ATC 自写 TLS。
