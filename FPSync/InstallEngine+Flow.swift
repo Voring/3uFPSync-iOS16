@@ -542,6 +542,49 @@ extension InstallEngine {
         }
     }
 
+    // MARK: - Device info
+
+    private static func readDeviceInfo(transport: DeviceTransport,
+                                       log: @escaping (String) -> Void) throws -> DeviceInfo {
+        var info = DeviceInfo()
+        let domain = "com.apple.mobile.iTunes"
+
+        // Classic lockdown session (iOS 16): read the same keys straight from
+        // lockdownd, without going through RSD.
+        if let lockdown = transport.lockdown {
+            info.productVersion = lockdown.stringValue("ProductVersion")
+            info.udid = lockdown.stringValue("UniqueDeviceID")
+            info.productType = lockdown.stringValue("ProductType")
+            info.buildVersion = lockdown.stringValue("BuildVersion")
+            info.fairPlayCertificate = lockdown.dataValue("FairPlayCertificate", domain: domain)
+            info.fairPlayDeviceType = lockdown.uintValue("FairPlayDeviceType", domain: domain)
+            info.keyTypeSupportVersion = lockdown.uintValue("KeyTypeSupportVersion", domain: domain)
+            return info
+        }
+
+        guard let adapter = transport.adapter, let handshake = transport.handshake else {
+            throw InstallFailure(message: L("配对隧道句柄为空"))
+        }
+        var client: OpaquePointer? = nil
+        if let err = lockdownd_connect_rsd(adapter, handshake, &client) {
+            throw ffiFailure(err)
+        }
+        guard let client else { throw InstallFailure(message: L("lockdown 句柄为空")) }
+        defer { lockdownd_client_free(client) }
+
+        info.productVersion = lockdownString(client: client, key: "ProductVersion", domain: nil, log: log)
+        info.udid = lockdownString(client: client, key: "UniqueDeviceID", domain: nil, log: log)
+        info.productType = lockdownString(client: client, key: "ProductType", domain: nil, log: log)
+        info.buildVersion = lockdownString(client: client, key: "BuildVersion", domain: nil, log: log)
+        info.fairPlayCertificate = lockdownData(client: client, key: "FairPlayCertificate",
+                                                domain: domain, log: log)
+        info.fairPlayDeviceType = lockdownUInt(client: client, key: "FairPlayDeviceType",
+                                               domain: domain, log: log)
+        info.keyTypeSupportVersion = lockdownUInt(client: client, key: "KeyTypeSupportVersion",
+                                                  domain: domain, log: log)
+        return info
+    }
+
     private static func lockdownString(client: OpaquePointer, key: String, domain: String?,
                                        log: @escaping (String) -> Void) -> String? {
         var value: plist_t? = nil
