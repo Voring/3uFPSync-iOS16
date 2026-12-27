@@ -125,14 +125,22 @@ enum IPAPersonalizer {
             log(L("IPA 中没有 SINF：拒绝安装未加密 / 已解密的 IPA"))
             throw IPAPersonalizerError.unencryptedIPA
         }
-        // 匿名化: iTunesMetadata.plist（購入者 DSID / Apple ID / 氏名を含む）を出力から除去。
-        // c1f2/a775 経路は DSID 不要なので安全に落とせ、配布品と同じ素性ゼロの構造になる。
+        // App Store 靠 `iTunesMetadata.plist`（itemId / bundleid）把已安装的 App
+        // 关联到账号的购买记录；整份删掉会让 App Store 显示「未下载」。所以这里
+        // 保留条目、只清购买者身份字段（AppleID / DSPersonID / 下载账号信息）。
         var drop: Set<Int> = []
         if stripMetadata {
             for i in archive.entries.indices
             where archive.entries[i].nameString.lowercased().hasSuffix("itunesmetadata.plist") {
-                drop.insert(i)
-                log(String(format: L("匿名化：移除 %@"), String(archive.entries[i].nameString)))
+                let name = archive.entries[i].nameString
+                if let scrubbed = try? Self.scrubbedStoreMetadata(from: archive, index: i) {
+                    replacements[i] = scrubbed
+                    log(String(format: L("保留 %@ 并清除账号字段（%d 字节）"),
+                               name, Int(scrubbed.count)))
+                } else {
+                    drop.insert(i)
+                    log(String(format: L("匿名化：移除 %@"), name))
+                }
             }
         }
         try ZipArchive.writeRewritten(archive: archive, replacements: replacements, drop: drop, outputURL: outputURL, log: log)
@@ -161,6 +169,41 @@ enum IPAPersonalizer {
         } catch {
             log(String(format: L("读取 Info.plist 失败（忽略）：%@"), String(error.localizedDescription)))
             return (nil, nil)
+        }
+    }
+
+    /// 购买者身份字段：整份登记的账号、下载账号信息与密码令牌。`itemId`、
+    /// bundle id、版本这些用来做商店关联的字段一律保留。
+    private static let storeIdentityKeys: Set<String> = [
+        "AppleID", "DSPersonID", "iTunesAccount", "AppleIDPasswordToken",
+        "com.apple.iTunesStore.downloadInfo", "downloadInfo", "AccountInfo",
+        "DownloadInfo", "PurchaserEmail", "OwnerName",
+    ]
+
+    private static func scrubbedStoreMetadata(from archive: ZipArchive, index: Int) throws -> Data? {
+        let data = try archive.readEntryPayload(index: index, maxBytes: maxInfoPlistBytes)
+        guard var dict = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
+            return nil
+        }
+        scrubIdentity(&dict)
+        return try PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0)
+    }
+
+    private static func scrubIdentity(_ dict: inout [String: Any]) {
+        for key in dict.keys.filter({ storeIdentityKeys.contains($0) }) {
+            dict.removeValue(forKey: key)
+        }
+        for (key, value) in dict {
+            if var nested = value as? [String: Any] {
+                scrubIdentity(&nested)
+                dict[key] = nested
+            } else if let list = value as? [Any] {
+                dict[key] = list.map { item -> Any in
+                    guard var nested = item as? [String: Any] else { return item }
+                    scrubIdentity(&nested)
+                    return nested
+                }
+            }
         }
     }
 

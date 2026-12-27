@@ -1,6 +1,7 @@
-1.1.6(1) — 先起 heartbeat 再动 AFC，修 /PublicStaging 一进去就被关
+1.1.7(1) — 保留 iTunesMetadata（清账号字段），App Store 可认出已安装
 
-- 1.1.5 真机日志把断点钉到了第一行：授权跳过时，`afc_make_directory("/PublicStaging")` 就收到 `peer closed`，重开一条 AFC 后探针同样立刻被关——不是 `/PublicStaging` 的权限问题，是**没有 heartbeat 连接时 AirTraffic 直接掐掉 AFC**。
-- 对照同一台机器的 1.1.4：授权段先起 heartbeat、再做 ATC、再开 AFC，`afsync.rq` 读写全部正常。差别就在 heartbeat。
-- 修法：连接就绪后立即建立 heartbeat（`com.apple.mobile.heartbeat`），覆盖授权、上传、安装三段；AFC 与 installation_proxy 都在它之后。
-- 不变：AFC 在 `ReadyForSync` 后新建、上传前探针与断线重开、ATC 自写 TLS。
+- 现象：同一台设备上，别的工具装的 App 在 App Store 里显示「打开」，我们用重包后的 IPA 装的 App 显示「未下载」。
+- 原因：App Store 是用 `Payload/*.app/iTunesMetadata.plist` 里的 `itemId` / bundle id 把已安装的 App 关联到账号购买记录；之前重包把这整份 plist 删了（匿名化），App Store 就当成侧载应用。
+- 改法：保留 `iTunesMetadata.plist`，只删购买者身份字段（`AppleID`、`DSPersonID`、`iTunesAccount`、`com.apple.iTunesStore.downloadInfo`、`AccountInfo` 等，含嵌套层），`itemId`、bundle id、版本这些关联字段原样保留。
+- 说明：仍要求设备当前登录的 Apple ID 买过这款 App，才会显示「打开」；`SC_Info` 重新个性化与此无关。
+- 不变：授权（heartbeat → ATC → AFC）与安装链路（AFC 探针 + installation_proxy）。
