@@ -1,5 +1,5 @@
-1.1.2(1) — ATC 改走 FFI 的 TLS，修复 -9807
+1.1.3(1) — ATC 回到自写 TLS，修掉误用 FFI 流导致的闪退
 
-- 传统 lockdown 通道里 ATC / installation_proxy 的 TLS 不再用自写的 CFStream 客户端，改为 `idevice_start_session` + `idevice_to_stream`，与 AFC、heartbeat 用同一套已被设备接受的 SSL 实现。
-- 现象：自写 TLS 在 ATC 上握手完成后立刻被设备断开（`domain=3 code=-9807`），首条消息都收不到；换成 FFI SSL 后可读到 ATC 的 Capabilities…SyncAllowed 启动序列。
-- 保留：i4 / 3uTools 双通道与 a775、c1f2 双口座、两份内置 LocalDevVPN 样本、ATC 前先建立 heartbeat、心跳句柄只由 heartbeat 客户端释放（不再 double free）。
+- 回退 1.1.2 的做法：1.1.2 把 `idevice_to_stream` 交出的 TLS 流交给 `adapter_recv`，FFI 把 `ReadWriteOpaque` 当成 RSD 的 `StreamHandle` 解释，`StreamHandle::poll_read` 里 `ReadBuf::put_slice` 往空指针 memmove，授权阶段 `EXC_BAD_ACCESS at 0x0` 闪退。传统 lockdown 通道的 ATC / installation_proxy 现在重新走 `TlsSocket` 的系统 TLS。
+- 修 `-9807`（errSSLXCertChainInvalid）的原因：`kCFStreamPropertySocketSecurityLevel` 写在 SSL 设置字典之后会清掉那份字典，等于把证书链校验收回来。现在先设 `NegotiatedSSL`、最后写 SSL 字典，并在日志里打印设置是否生效（`direct TLS: SSLSettings read=… write=… chain=…`）。
+- 不变：i4 / 3uTools 双通道与 a775、c1f2 双口座、两份内置 LocalDevVPN 样本、ATC 前先建立 heartbeat、AFC 仍走 FFI。

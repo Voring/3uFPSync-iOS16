@@ -82,15 +82,22 @@ final class TlsSocket {
             "kCFStreamSSLPeerName": kCFNull as AnyObject,
             "kCFStreamSSLCertificates": chain as NSArray,
         ]
-        let propertyKey = "kCFStreamPropertySSLSettings" as CFString
-        setReadProperty(read, propertyKey, settings)
-        setWriteProperty(write, propertyKey, settings)
-        // The device end of these service ports answers TLS 1.2; pinning the
-        // level keeps a 1.3-only attempt from being refused outright.
+        // Order is what broke the earlier handshakes: CFNetwork clears the SSL
+        // settings dictionary when `kCFStreamPropertySocketSecurityLevel` is set
+        // afterwards, so the level pin written after the dictionary silently put
+        // chain validation back on and every attempt ended at
+        // `domain=3 code=-9807` (errSSLXCertChainInvalid) before the first byte.
+        // Set the level first as NegotiatedSSL, then write the dictionary last.
         let levelKey = "kCFStreamPropertySocketSecurityLevel" as CFString
-        let levelValue = "kCFStreamSocketSecurityLevelTLSv1_2" as CFString
+        let levelValue = "kCFStreamSocketSecurityLevelNegotiatedSSL" as CFString
         setReadProperty(read, levelKey, levelValue)
         setWriteProperty(write, levelKey, levelValue)
+        let propertyKey = "kCFStreamPropertySSLSettings" as CFString
+        let readApplied = setReadProperty(read, propertyKey, settings)
+        let writeApplied = setWriteProperty(write, propertyKey, settings)
+        // Plain English on purpose: diagnostic only, not part of the localized UI.
+        log("direct TLS: SSLSettings read=\(readApplied) write=\(writeApplied) "
+            + "chain=\(chain.count)")
 
         guard CFReadStreamOpen(read) else {
             let error = CFReadStreamGetError(read)
