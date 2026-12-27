@@ -257,14 +257,14 @@ final class LockdownTransport {
             detachHeartbeatSocket(service.name)
             var client: OpaquePointer?
             if let error = Self.take(heartbeat_new(device, &client), "heartbeat_new 失败") {
-                idevice_free(device)
+                // The handle is now owned by the client side; letting the
+                // session close its socket is enough (never free it twice).
                 throw error
             }
             guard let client else {
-                idevice_free(device)
                 throw LockdownFailure(message: L("免 VPN 直连：heartbeat 句柄为空"))
             }
-            let started = DirectHeartbeat(client: client, device: device, log: heartbeatLog)
+            let started = DirectHeartbeat(client: client, log: heartbeatLog)
             let answered = started.waitUntilAnswered(timeout: 5)
             heartbeat = started
             heartbeatLog(String(format: LD("直连配对：heartbeat 已启动 answered=%@"),

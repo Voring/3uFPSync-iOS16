@@ -272,18 +272,13 @@ enum DirectTunnel {
 /// so this thread stays alive until `stop()` or the connection ends.
 final class DirectHeartbeat {
     private let client: OpaquePointer
-    /// Service handle the classic lockdown path built for the heartbeat socket;
-    /// freed on this thread so the FD is not torn down under a blocked read.
-    private let device: OpaquePointer?
     private let log: (String) -> Void
     private let condition = NSCondition()
     private var answered = false
     private var stopped = false
 
-    init(client: OpaquePointer, device: OpaquePointer? = nil,
-         log: @escaping (String) -> Void) {
+    init(client: OpaquePointer, log: @escaping (String) -> Void) {
         self.client = client
-        self.device = device
         self.log = log
         let thread = Thread { [self] in run() }
         thread.name = "fpsync.direct-heartbeat"
@@ -322,8 +317,9 @@ final class DirectHeartbeat {
 
     private func run() {
         defer {
+            // `heartbeat_client_free` owns the service handle and drops it
+            // (`IdeviceHandle` box), so the device must not be freed again here.
             heartbeat_client_free(client)
-            if let device { idevice_free(device) }
             condition.lock()
             stopped = true
             condition.broadcast()
