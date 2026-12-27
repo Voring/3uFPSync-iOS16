@@ -12,7 +12,7 @@
 - **免 VPN 直连**：导入含 classic lockdown 记录的直连/复合配对文件后，安装会先建立传统 lockdown 会话（AFC / ATC / installation_proxy 全部走 `lockdownd_start_service`），这条路线在 iOS 16 上也能用，不依赖内置回环或 LocalDevVPN；会话建不起来时，iOS 17.4 及以上会再退回 RSD 直连，失败再回退回环路线。
   直连技术思路参考上游 [zhosix/ldprobe](https://github.com/zhosix/ldprobe)（AGPL-3.0）；本项目为独立实现，未复制其源码。
 - **内置回环**：App 自带一个回环隧道，不装 LocalDevVPN、StikDebug 这些外部 App 也能连上本机服务（想用外部回环也仍然可以）。
-- **3u 授权**：点一下安装或「重新授权」，App 会自动和 3u 服务器完成授权同步，把 3u 的 FairPlay 授权写进这台手机，让手机认得下面说的 3u 加密 App。设备已经授权过时，安装其它 3u 加密 IPA 会自动跳过在线授权，直接用本机已授权安装；如果设备授权失效，会自动重新授权并重试。
+- **3u / i4 授权**：在「设置 → 授权服务」里选 3uTools（c1f2 包）或 i4（a775 包）；点一下安装或「重新授权」，App 会自动和所选服务器（a2-s.3u.com / a2-s.i4.cn）完成授权同步，把 3u 的 FairPlay 授权写进这台手机，让手机认得下面说的 3u 加密 App。设备已经授权过时，安装其它 3u 加密 IPA 会自动跳过在线授权，直接用本机已授权安装；如果设备授权失效，会自动重新授权并重试。
 - **一键安装 LocalDevVPN**：App 里已经带了一个处理好的 LocalDevVPN 安装包；手机上已经有 LocalDevVPN 时会自动跳过，不会重复装。
 - **安装 3uTools 下载的加密 IPA**：在「安装」页选择从 3uTools 下载的加密 IPA，App 会自动处理并安装（前提是包的 SINF 能用 3u/c1f2 凭证解开且格式兼容；上游只实测过 LocalDevVPN 样本，其它 App 未逐个验证）。支持一次选多个、记住已导入的 IPA、勾选多个一起批量安装。
 - **从其它 App 打开 IPA**：使用系统「打开方式 / 分享到 3uFPSync-iOS」文档类型（IPA 的 UTI 是 `com.apple.itunes.ipa`，`LSSupportsOpeningDocumentsInPlace=false`）；在文件 App、QQ 等里面点 3uFPSync-iOS 会直接打开主 App 并自动导入、选中 IPA，不需要分享扩展或 App Group。
@@ -62,7 +62,8 @@
 - 安装支持**远程配对记录**或**带 classic lockdown 记录的直连/复合配对文件**；只有 RPPairing 的文件会走回环路线，只有 classic 的文件会走直连路线。
 - 免 VPN 直连的上游技术 ldprobe 支持 iOS 26.4 及以上（上游实测 26.4.2、27.0、27.0.1）；本版本已在 iOS 27.2 的 iPhone15,3 上实测成功。免 VPN 直连需要 Wi-Fi 或已开启个人热点，纯蜂窝不行，其他 iOS 版本未逐一验证，详见 `docs/DIRECT_PAIRING.md`。
 - 支持 `priv` 能用 **c1f2 凭证**或**设置里填入的源凭证**解开、SINF 格式兼容的加密 IPA；3uTools 下载的常规包属于前一类，但不同 App 的 SINF 可能存在版本/结构差异，未逐个验证。未提供对应源凭证的原包、已解密包、SINF 格式特殊或解不开的包不行。
-- 需要 3u 服务（`a2-s.3u.com`）可用，并且设备已经完成授权。
+- 需要所选的授权服务可用（3uTools：`a2-s.3u.com`；i4：`a2-s.i4.cn`），并且设备已经完成授权。
+- i4 通道装的是 a775 口座包：内置密钥可以在 c1f2 与 a775 之间互转，原始加密包仍需先填源凭证；重包会移除 `iTunesMetadata.plist`。
 - 内置回环第一次打开时要在系统弹窗里允许 VPN 配置；重新签名 IPA 时必须带上后面说的 entitlements。
 - 安装时如果手机上正在运行内置回环 VPN，请先关掉再装新版本 App。
 

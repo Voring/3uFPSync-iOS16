@@ -796,6 +796,9 @@ final class InstallViewModel: ObservableObject {
         let rawRemote = (defaults.string(forKey: "remotePairingPort") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let rawSourceCredential = CredentialStore.load()
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let provider = InstallEngine.AuthProvider(
+            rawValue: defaults.string(forKey: "authProvider") ?? InstallEngine.AuthProvider.threeU.rawValue
+        ) ?? .threeU
         return InstallEngine.Configuration(
             pairingData: data,
             pairingKind: kind,
@@ -803,7 +806,8 @@ final class InstallViewModel: ObservableObject {
             lockdownPort: UInt16(rawLockdown) ?? 62078,
             remotePairingPort: UInt16(rawRemote) ?? 49152,
             skipAuthorization: skipAuthorization,
-            sourceCredentialHex: rawSourceCredential.isEmpty ? nil : rawSourceCredential
+            sourceCredentialHex: rawSourceCredential.isEmpty ? nil : rawSourceCredential,
+            authProvider: provider
         )
     }
 

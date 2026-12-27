@@ -187,12 +187,16 @@ extension InstallEngine {
             if skipAuth {
                 stageEvent(.authorize, L("使用已保存的设备授权"))
                 log(L("已授权，跳过 step2 / ATC / step3 在线认证"))
+                log(String(format: LD("授权服务=%@（a2-s.%@）"), configuration.authProvider.displayName,
+                           configuration.authProvider == .i4 ? "i4.cn" : "3u.com"))
                 onEvent(.progress(1.0))
                 try checkCancelled()
             } else {
                 try performAuthorization(transport: transport, afc: afc,
                                          udid: udid, fpCert: fpCert, fpDeviceType: fpDeviceType,
-                                         keyTypeSupport: keyTypeSupport, cancelToken: cancelToken,
+                                         keyTypeSupport: keyTypeSupport,
+                                         authProvider: configuration.authProvider,
+                                         cancelToken: cancelToken,
                                          announceProgress: true, stageEvent: stageEvent,
                                          log: log, onEvent: onEvent)
                 try checkCancelled()
@@ -238,6 +242,7 @@ extension InstallEngine {
                 stageEvent(.repackage, L("正在检查并重新个性化 SINF…"))
                 let result = try IPAPersonalizer.personalize(ipaURL: inputCopy,
                                                              outputURL: output,
+                                                             target: configuration.authProvider.personalizeTarget,
                                                              sourceCredentialHex: configuration.sourceCredentialHex,
                                                              log: log)
                 ipaToInstall = output
@@ -306,7 +311,9 @@ extension InstallEngine {
                 stageEvent(.install, L("授权失效，正在重新授权并重试…"))
                 try performAuthorization(transport: transport, afc: afc,
                                          udid: udid, fpCert: fpCert, fpDeviceType: fpDeviceType,
-                                         keyTypeSupport: keyTypeSupport, cancelToken: cancelToken,
+                                         keyTypeSupport: keyTypeSupport,
+                                         authProvider: configuration.authProvider,
+                                         cancelToken: cancelToken,
                                          announceProgress: false, stageEvent: stageEvent,
                                          log: log, onEvent: onEvent)
                 try checkCancelled()
@@ -344,7 +351,9 @@ extension InstallEngine {
     private static func performAuthorization(transport: DeviceTransport,
                                              afc: OpaquePointer, udid: String,
                                              fpCert: Data, fpDeviceType: UInt32,
-                                             keyTypeSupport: UInt32, cancelToken: CancelToken,
+                                             keyTypeSupport: UInt32,
+                                             authProvider: InstallEngine.AuthProvider,
+                                             cancelToken: CancelToken,
                                              announceProgress: Bool,
                                              stageEvent: (InstallStage, String) -> Void,
                                              log: @escaping (String) -> Void,
@@ -356,7 +365,9 @@ extension InstallEngine {
             if announceProgress { onEvent(.progress(value)) }
         }
         if announceProgress { stageEvent(.authorize, L("正在向 3u 验证设备…")) }
-        let threeU = ThreeUClient()
+        let threeU = ThreeUClient(server: authProvider == .i4 ? .i4 : .threeU)
+        log(String(format: LD("授权服务=%@（a2-s.%@）"), authProvider.displayName,
+                   authProvider == .i4 ? "i4.cn" : "3u.com"))
         let step2 = try threeU.step2(udid: udid, log: log)
         log(String(format: L("step2 通过：value=0x%08x Grappa %d 字节"), step2.value, step2.grappa.count))
         progress(0.25)

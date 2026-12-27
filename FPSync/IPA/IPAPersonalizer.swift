@@ -63,7 +63,9 @@ enum IPAPersonalizer {
     /// 同步执行，调用方应在后台队列调用。
     static func personalize(ipaURL: URL,
                             outputURL: URL,
+                            target: SINFProcessor.Target = .c1f2,
                             sourceCredentialHex: String? = nil,
+                            stripMetadata: Bool = true,
                             log: @escaping (String) -> Void) throws -> IPAPersonalizeResult {
         log(String(format: L("打开 IPA：%@"), String(ipaURL.lastPathComponent)))
         let trimmedSource = sourceCredentialHex?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -103,7 +105,7 @@ enum IPAPersonalizer {
             let entry = archive.entries[index]
             let oldData = try archive.readEntryPayload(index: index, maxBytes: maxSINFBytes)
             let outcome = try SINFProcessor.process(sinfData: oldData,
-                                                       credentialHex: credentialHex,
+                                                       target: target,
                                                        sourceCredentialHex: sourceCredential) { message in
                 log("[\(entry.nameString)] \(message)")
             }
@@ -123,7 +125,17 @@ enum IPAPersonalizer {
             log(L("IPA 中没有 SINF：拒绝安装未加密 / 已解密的 IPA"))
             throw IPAPersonalizerError.unencryptedIPA
         }
-        try ZipArchive.writeRewritten(archive: archive, replacements: replacements, outputURL: outputURL, log: log)
+        // 匿名化: iTunesMetadata.plist（購入者 DSID / Apple ID / 氏名を含む）を出力から除去。
+        // c1f2/a775 経路は DSID 不要なので安全に落とせ、配布品と同じ素性ゼロの構造になる。
+        var drop: Set<Int> = []
+        if stripMetadata {
+            for i in archive.entries.indices
+            where archive.entries[i].nameString.lowercased().hasSuffix("itunesmetadata.plist") {
+                drop.insert(i)
+                log(String(format: L("匿名化：移除 %@"), String(archive.entries[i].nameString)))
+            }
+        }
+        try ZipArchive.writeRewritten(archive: archive, replacements: replacements, drop: drop, outputURL: outputURL, log: log)
         log(String(format: L("已输出：%@"), String(outputURL.path)))
 
         return IPAPersonalizeResult(

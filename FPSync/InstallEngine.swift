@@ -65,6 +65,36 @@ enum InstallEvent {
 }
 
 enum InstallEngine {
+    /// Authorization service (AirFair sync server) plus the account the IPA has
+    /// to be personalized for. `threeU` = 3uTools / c1f2, `i4` = 爱思助手 / a775.
+    enum AuthProvider: String {
+        case threeU = "threeu"
+        case i4 = "i4"
+
+        /// Account this route personalizes packages for.
+        var personalizeTarget: SINFProcessor.Target {
+            switch self {
+            case .threeU: return .c1f2
+            case .i4: return .a775
+            }
+        }
+
+        /// Pre-personalized bundled LocalDevVPN resource name for this route.
+        var bundledLocalDevVPNResource: String {
+            switch self {
+            case .threeU: return "LocalDevVPN_1.3.0.c1f2"
+            case .i4: return "LocalDevVPN_1.3.0.a775"
+            }
+        }
+
+        var displayName: String {
+            switch self {
+            case .threeU: return "3uTools"
+            case .i4: return "i4"
+            }
+        }
+    }
+
     struct Configuration {
         let pairingData: Data
         let pairingKind: PairingKind
@@ -73,12 +103,11 @@ enum InstallEngine {
         let remotePairingPort: UInt16
         var skipAuthorization: Bool = false
         /// Optional FairPlay credential that originally wrapped the SINF `priv`
-        /// record; used only when the target c1f2 credential cannot decrypt it.
+        /// record; used when neither built-in account (c1f2 / a775) can decrypt it.
         var sourceCredentialHex: String? = nil
+        /// Authorization service; defaults to 3uTools (c1f2).
+        var authProvider: AuthProvider = .threeU
     }
-
-    /// Name of the IPA bundled with the app (added as a bundle resource).
-    static let bundledLocalDevVPNResource = "LocalDevVPN_1.3.0.c1f2"
 
     /// Runs the whole flow synchronously on the caller's background queue.
     /// Called by `InstallViewModel`; implemented in InstallEngine+Flow.swift.

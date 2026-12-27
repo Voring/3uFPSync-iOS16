@@ -1,7 +1,7 @@
-1.0.8(2) — iOS 16 支持
+1.0.9(3) — 新增 i4 授权通道
 
-- 部署目标由 iOS 17.0 下调到 **iOS 16.4**。
-- 新增传统 lockdown 会话：AFC、ATC、installation_proxy 全部通过 `lockdownd_start_service` 打开，iOS 16 上（没有 `CoreDeviceProxy` / RSD）也能完成授权与安装。
-- 传统会话建立不起来时，iOS 17.4 及以上仍会回退到原有 RSD 直连；RSD 路线逻辑未改。
-- iOS 17 专属 SwiftUI API（`.sensoryFeedback`、`ContentUnavailableView`、双参数 `onChange`、`.smooth` 动画）替换为 iOS 16.4 可用的实现。
-- 注意：iOS 16 只能走传统 lockdown，必须导入含 classic lockdown 记录的直连/复合配对文件；无线配对仍只支持 iOS 27。
+- 新增「设置 → 授权服务」：可选 3uTools（c1f2 包，a2-s.3u.com）或 i4（a775 包，a2-s.i4.cn），默认仍是 3uTools。
+- SINF 再个性化支持多口座目标：内置 c1f2 与 i4 的 a775 密钥，可在两者之间互转；解不开时仍按「源凭证」回退。
+- i4 通道自带已个性化到 a775 的内置 LocalDevVPN 样本（`LocalDevVPN_1.3.0.a775.ipa`），一键安装按所选通道取对应样本。
+- 重包输出会移除 `iTunesMetadata.plist`（匿名化）。
+- 授权请求、日志与设置页文案随所选通道变化；iOS 16 的传统 lockdown 链路保持不变。
