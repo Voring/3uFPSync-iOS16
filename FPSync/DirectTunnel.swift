@@ -81,7 +81,10 @@ enum DirectTunnel {
         throw DirectTunnelError(message: "直连配对失败：lockdownd 没有接受任何本机地址")
     }
 
-    private static func classicPairingData(from data: Data) -> Data {
+    /// Keeps only the classic lockdown fields of a composite pairing file so
+    /// `idevice_pairing_file_from_bytes` can parse it. Shared with
+    /// `LockdownTransport`, which needs the same record for its TLS sessions.
+    static func classicPairingData(from data: Data) -> Data {
         guard let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
               let dictionary = plist as? [String: Any] else { return data }
         let filtered = dictionary.filter { classicKeys.contains($0.key) }

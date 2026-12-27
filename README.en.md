@@ -9,7 +9,7 @@ English | [简体中文](README.md)
 ## What This App Does
 
 - **Wireless pairing**: On iOS 27, you can pair directly from the phone itself, and the pairing code appears in the app and in the Dynamic Island; you can also import a remote pairing file generated on a computer.
-- **VPN-free direct pairing**: import a direct/composite pairing file that includes a classic lockdown record, and installation will prefer the direct route without the built-in loopback or LocalDevVPN; it falls back to the loopback route on failure.
+- **VPN-free direct pairing**: import a direct/composite pairing file that includes a classic lockdown record and installation opens a classic lockdown session first (AFC / ATC / installation_proxy all via `lockdownd_start_service`), which also works on iOS 16 and needs neither the built-in loopback nor LocalDevVPN; if that session cannot be established, iOS 17.4+ retries over RSD, then falls back to the loopback route.
   Direct-connection technique references upstream [zhosix/ldprobe](https://github.com/zhosix/ldprobe) (AGPL-3.0); this project is an independent clean-room implementation and does not copy its source.
 - **Built-in loopback**: The app includes its own loopback tunnel, so you can reach local services without installing external apps such as LocalDevVPN or StikDebug (using an external loopback still works too).
 - **3u authorization**: Tap install or "Re-authorize", and the app automatically syncs authorization with the 3u server and writes 3u's FairPlay authorization into this phone, so the phone recognizes the 3u-encrypted apps described below. If the device is already authorized, installing other 3u-encrypted IPAs automatically skips online authorization and installs directly using the device's existing authorization; if the device authorization becomes invalid, the app automatically re-authorizes and retries.
@@ -58,6 +58,7 @@ English | [简体中文](README.md)
 
 ## Known Limitations
 
+- **System version**: this build requires iOS 16.4 or later (upstream needs 17.0). iOS 16 has no `CoreDeviceProxy` / RSD, so only classic lockdown works there — on iOS 16 you must import a **direct/composite pairing file that contains a classic lockdown record**; wireless pairing remains iOS 27 only.
 - Installation supports a **remote pairing record** or a **direct/composite pairing file with a classic lockdown record**; RPPairing-only files use the loopback route, and classic-only files use the direct route.
 - The upstream ldprobe technique supports iOS 26.4 and later (upstream tested 26.4.2, 27.0, and 27.0.1); this release was verified on iPhone15,3 / iOS 27.2. VPN-free direct pairing needs Wi-Fi or Personal Hotspot; cellular alone is not enough, and other iOS versions were not individually verified. See `docs/DIRECT_PAIRING.md`.
 - Encrypted IPAs whose `priv` can be opened with **c1f2 credentials or the source credential entered in Settings**, and whose SINF format is compatible, are supported. Regular packages downloaded from 3uTools fall into the first category; SINF versions/structures may differ between apps and have not been verified individually. Original packages without a matching source credential, already-decrypted packages, and packages with a special or unreadable SINF format do not work.

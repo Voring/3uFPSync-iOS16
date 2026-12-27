@@ -97,6 +97,21 @@ final class AtcConnection {
         }
     }
 
+    /// Client-TLS channel for classic services that announce `EnableServiceSSL`
+    /// (classic ATC on iOS 16). Cryptography is handled by `TlsSocket`; the
+    /// framing above it is unchanged.
+    init(tls: TlsSocket, log: @escaping (String) -> Void) {
+        self.log = log
+        let state = CloseState()
+        self.closeState = state
+        self.readChunk = { tls.read() }
+        self.writeChunk = { data in
+            if state.isClosed { return L("连接已关闭") }
+            return tls.write(data)
+        }
+        self.closeTransport = { tls.close() }
+    }
+
     /// Plain TCP socket (legacy pairing, non-SSL ATC). The socket should
     /// already have SO_RCVTIMEO / SO_SNDTIMEO set.
     init(socket: Int32, log: @escaping (String) -> Void) {

@@ -57,35 +57,43 @@ extension InstallEngine {
             }
             log(String(format: LD("配对文件：类型=%@ hasLockdown=%@ hasRPPairing=%@ bytes=%d"), String(configuration.pairingKind.displayName), String(describing: configuration.pairingKind.hasLockdown), String(describing: configuration.pairingKind.hasRPPairing), Int(configuration.pairingData.count)))
 
-            var adapter: OpaquePointer? = nil
-            var handshake: OpaquePointer? = nil
-            var directHeartbeat: DirectHeartbeat? = nil
-            var tunnelDescription = ""
+            let transport = DeviceTransport()
+            var prepareFailure: Error?
 
-            // Classic/composite pairing file: try the VPN-free direct lockdown
-            // route first. It uses Wi-Fi or the Personal Hotspot bridge and
-            // needs no LocalDevVPN. RPPairing files skip this branch.
+            // Classic/composite pairing file: a classic lockdown session
+            // (AFC / ATC / installation_proxy via lockdownd_start_service). It is
+            // VPN-free and works on iOS 16, where CoreDeviceProxy / RSD do not
+            // exist. RPPairing-only files skip this branch.
             if configuration.pairingKind.hasLockdown {
                 stageEvent(.prepare, L("正在建立配对隧道…"))
-                log(LD("配对方式=直连（免 VPN）"))
+                log(LD("配对方式=免 VPN lockdown（传统配对）"))
                 do {
-                    let direct = try DirectTunnel.open(pairingData: configuration.pairingData, log: log)
-                    adapter = direct.adapter
-                    handshake = direct.handshake
-                    directHeartbeat = direct.heartbeat
-                    tunnelDescription = "直连（免 VPN）"
-                    log(LD("直连配对隧道与 RSD 握手已建立"))
+                    let lockdown = try LockdownTransport.open(pairingData: configuration.pairingData,
+                                                              log: log)
+                    transport.attach(lockdown: lockdown, summary: LD("免 VPN lockdown"))
+                    log(LD("lockdown 会话就绪：AFC / ATC / installation_proxy 全部走 lockdownd_start_service"))
                 } catch {
-                    log(String(format: LD("直连配对失败：%@"), error.localizedDescription))
-                    if !configuration.pairingKind.hasRPPairing {
-                        log(LD("直连失败且配对文件无 RPPairing，不回退"))
-                        throw InstallFailure(message: error.localizedDescription)
-                    }
-                    log(LD("直连失败，回退到远程配对 / 内置回环"))
+                    prepareFailure = error
+                    log(String(format: LD("lockdown 会话失败：%@"), error.localizedDescription))
                 }
             }
 
-            if adapter == nil || handshake == nil {
+            // RSD route (iOS 17.4+): a useful fallback when the classic session
+            // is rejected, never required for a classic pairing file.
+            if !transport.isReady, configuration.pairingKind.hasLockdown {
+                log(LD("尝试 RSD 直连（免 VPN，iOS 17.4 及以上）"))
+                do {
+                    let direct = try DirectTunnel.open(pairingData: configuration.pairingData, log: log)
+                    transport.attach(adapter: direct.adapter, handshake: direct.handshake,
+                                     heartbeat: direct.heartbeat, summary: LD("直连（免 VPN）"))
+                    log(LD("直连配对隧道与 RSD 握手已建立"))
+                } catch {
+                    prepareFailure = error
+                    log(String(format: LD("RSD 直连失败：%@"), error.localizedDescription))
+                }
+            }
+
+            if !transport.isReady, configuration.pairingKind.hasRPPairing {
                 var pairingFile: OpaquePointer? = nil
                 let parseErr = configuration.pairingData.withUnsafeBytes { buf in
                     rp_pairing_file_from_bytes(buf.baseAddress?.assumingMemoryBound(to: UInt8.self),
@@ -106,6 +114,8 @@ extension InstallEngine {
                 log(String(format: L("配对端口解析：配置=%d 实际=%d 来源=%@ Wi-Fi=%@ 可达=%@"), Int(configuration.remotePairingPort), Int(effectivePort), String(portResolution.source), String(portResolution.hasWiFi ? L("已连接") : L("未连接")), String(portResolution.reachable ? L("是") : L("否"))))
 
                 var lastTunnelFailure: String?
+                var tunnelAdapter: OpaquePointer? = nil
+                var tunnelHandshake: OpaquePointer? = nil
                 for attempt in 1...3 {
                     try checkCancelled()
                     var newAdapter: OpaquePointer? = nil
@@ -122,8 +132,8 @@ extension InstallEngine {
                         idevice_error_free(tunnelErr)
                         log(String(format: L("配对隧道连接失败（第 %d/3 次）：%@"), Int(attempt), String(lastTunnelFailure ?? "")))
                     } else if let newAdapter, let newHandshake {
-                        adapter = newAdapter
-                        handshake = newHandshake
+                        tunnelAdapter = newAdapter
+                        tunnelHandshake = newHandshake
                         break
                     } else {
                         lastTunnelFailure = L("配对隧道句柄为空")
@@ -131,7 +141,7 @@ extension InstallEngine {
                     }
                     if attempt < 3 { usleep(800_000) }
                 }
-                guard let adapter, let handshake else {
+                guard let tunnelAdapter, let tunnelHandshake else {
                     let raw = lastTunnelFailure ?? L("未知错误")
                     if !portResolution.hasWiFi {
                         throw InstallFailure(message: String(format: L("无法连接配对端口 %@:%d（%@）。当前未连接 Wi-Fi，iOS 在仅使用蜂窝数据时会关闭远程配对端口，请连接 Wi-Fi 后重试"), String(configuration.peerIP), Int(effectivePort), String(raw)))
@@ -142,25 +152,22 @@ extension InstallEngine {
                     throw InstallFailure(message: String(format: L("配对隧道连接失败（端口 %d，已重试 3 次）：%@"), Int(effectivePort), String(raw)))
                 }
                 UserDefaults.standard.set(Int(effectivePort), forKey: "effectiveRemotePairingPort")
-                tunnelDescription = "远程配对（回环）"
+                transport.attach(adapter: tunnelAdapter, handshake: tunnelHandshake,
+                                 heartbeat: nil, summary: "远程配对（回环）")
                 log(String(format: L("配对隧道与 RSD 握手已建立（端口 %d）"), Int(effectivePort)))
             }
 
-            guard let adapter, let handshake else {
-                throw InstallFailure(message: L("配对隧道句柄为空"))
+            guard transport.isReady else {
+                throw InstallFailure(message: prepareFailure?.localizedDescription ?? L("配对隧道句柄为空"))
             }
-            defer {
-                directHeartbeat?.stop()
-                rsd_handshake_free(handshake)
-                adapter_free(adapter)
-            }
+            defer { transport.close() }
             try checkCancelled()
-            log(String(format: LD("配对隧道与 RSD 握手已建立：%@"), tunnelDescription))
+            log(String(format: LD("配对隧道已就绪：%@"), transport.summary))
             onEvent(.progress(0.5))
 
-            // Device info via RSD lockdown.
+            // Device info: classic lockdown values or the RSD lockdown client.
             stageEvent(.prepare, L("正在读取设备信息…"))
-            let info = try readDeviceInfo(adapter: adapter, handshake: handshake, log: log)
+            let info = try readDeviceInfo(transport: transport, log: log)
             guard let udid = info.udid, !udid.isEmpty else {
                 throw InstallFailure(message: L("没有读到设备 UDID"))
             }
@@ -172,11 +179,7 @@ extension InstallEngine {
             try checkCancelled()
 
             // AFC connection is kept for auth files and IPA staging.
-            var afc: OpaquePointer? = nil
-            if let err = afc_client_connect_rsd(adapter, handshake, &afc) {
-                throw ffiFailure(err)
-            }
-            guard let afc else { throw InstallFailure(message: L("AFC 句柄为空")) }
+            let afc = try transport.afcClient()
             defer { afc_client_free(afc) }
 
             // MARK: - Authorize
@@ -187,7 +190,7 @@ extension InstallEngine {
                 onEvent(.progress(1.0))
                 try checkCancelled()
             } else {
-                try performAuthorization(adapter: adapter, handshake: handshake, afc: afc,
+                try performAuthorization(transport: transport, afc: afc,
                                          udid: udid, fpCert: fpCert, fpDeviceType: fpDeviceType,
                                          keyTypeSupport: keyTypeSupport, cancelToken: cancelToken,
                                          announceProgress: true, stageEvent: stageEvent,
@@ -290,7 +293,7 @@ extension InstallEngine {
             let installTimeout = min(900, max(180, 180 + ipaSizeMB * 0.5))
             log(String(format: L("安装阶段超时 %d 秒（IPA %d MB）"), Int(installTimeout), Int(ipaSizeMB)))
             func runInstall() throws -> Bool {
-                try installPackageRaw(adapter: adapter, handshake: handshake,
+                try installPackageRaw(transport: transport,
                                       remotePath: remotePath, bundleIdentifier: bundleID,
                                       timeout: installTimeout, cancelToken: cancelToken, log: log,
                                       onProgress: { onEvent(.progress($0)) })
@@ -301,7 +304,7 @@ extension InstallEngine {
             } catch let failure as InstallFailure where skipAuth && isKeybagMismatch(failure.message) {
                 log(L("安装提示 keybag 授权不匹配，回退完整授权同步后重试"))
                 stageEvent(.install, L("授权失效，正在重新授权并重试…"))
-                try performAuthorization(adapter: adapter, handshake: handshake, afc: afc,
+                try performAuthorization(transport: transport, afc: afc,
                                          udid: udid, fpCert: fpCert, fpDeviceType: fpDeviceType,
                                          keyTypeSupport: keyTypeSupport, cancelToken: cancelToken,
                                          announceProgress: false, stageEvent: stageEvent,
@@ -338,7 +341,7 @@ extension InstallEngine {
     /// Runs the 3u AirFair sync (step2 → ATC → step3 → FinishedSyncingMetadata)
     /// and writes the device keybag authorization. `announceProgress` is false
     /// when retrying from inside the install stage after a stale-keybag error.
-    private static func performAuthorization(adapter: OpaquePointer, handshake: OpaquePointer,
+    private static func performAuthorization(transport: DeviceTransport,
                                              afc: OpaquePointer, udid: String,
                                              fpCert: Data, fpDeviceType: UInt32,
                                              keyTypeSupport: UInt32, cancelToken: CancelToken,
@@ -359,21 +362,11 @@ extension InstallEngine {
         progress(0.25)
         try checkCancelled()
 
-        guard let atcPort = rsdServicePort(handshake: handshake,
-                                           name: "com.apple.atc.shim.remote", log: log) else {
-            throw InstallFailure(message: L("RSD 没有公布 com.apple.atc.shim.remote"))
-        }
-        var atcStreamRaw: OpaquePointer? = nil
-        if let err = adapter_connect(adapter, atcPort, &atcStreamRaw) {
-            throw ffiFailure(err)
-        }
-        guard let atcStream = atcStreamRaw else { throw InstallFailure(message: L("ATC 流句柄为空")) }
-        defer { if let atcStreamRaw { idevice_stream_free(atcStreamRaw) } }
-
-        let atcConnection = AtcConnection(adapterStream: atcStream, log: log)
+        let atc = try transport.atcConnection(log: log)
+        let atcConnection = atc.connection
         let atcResult = AtcHandshake.run(connection: atcConnection, grappa: step2.grappa,
                                          timeout: 30, cancelToken: cancelToken,
-                                         rsdCheckinLabel: "3uFPSync", log: log)
+                                         rsdCheckinLabel: atc.rsdCheckinLabel, log: log)
         let outcome: AtcHandshake.Outcome
         switch atcResult {
         case .success(let value): outcome = value
@@ -414,8 +407,6 @@ extension InstallEngine {
             : "（auth numbers: \(String(decoding: step3.numbers, as: UTF8.self))）"))
         progress(1.0)
         onEvent(.authorized(udid: udid))
-        idevice_stream_free(atcStream)
-        atcStreamRaw = nil
     }
 
     private static func isKeybagMismatch(_ message: String) -> Bool {
@@ -426,41 +417,26 @@ extension InstallEngine {
 
     // MARK: - Raw InstallationProxy
 
-    /// Own InstallationProxy client over the RSD shim so progress, errors and
-    /// timeouts are visible (the FFI's blocking install hides all of them).
+    /// Own InstallationProxy client over the transport (RSD shim on iOS 17+,
+    /// classic `com.apple.mobile.installation_proxy` on iOS 16) so progress,
+    /// errors and timeouts are visible (the FFI's blocking install hides them).
     /// Returns true when the app was already installed and installation was skipped.
-    private static func installPackageRaw(adapter: OpaquePointer, handshake: OpaquePointer,
+    private static func installPackageRaw(transport: DeviceTransport,
                                           remotePath: String, bundleIdentifier: String?,
                                           timeout: TimeInterval,
                                           cancelToken: CancelToken,
                                           log: @escaping (String) -> Void,
                                           onProgress: @escaping (Double) -> Void) throws -> Bool {
-        let candidateNames = ["com.apple.mobile.installation_proxy.shim.remote",
-                              "com.apple.mobile.installation_proxy"]
-        var port: UInt16? = nil
-        for name in candidateNames {
-            if let found = silentRSDServicePort(handshake: handshake, name: name) {
-                port = found
-                log("RSD \(name) port=\(found)")
+        let install = try transport.installationProxyConnection(log: log)
+        let connection = install.connection
+        if let label = install.rsdCheckinLabel {
+            switch AtcHandshake.performRSDCheckin(connection: connection, label: label,
+                                                  cancelToken: cancelToken, timeout: 15, log: log) {
+            case .failure(let failure):
+                throw InstallFailure(message: failure.message)
+            case .success:
                 break
             }
-        }
-        guard let port else { throw InstallFailure(message: L("RSD 没有公布 installation_proxy 服务")) }
-
-        var streamRaw: OpaquePointer? = nil
-        if let err = adapter_connect(adapter, port, &streamRaw) {
-            throw ffiFailure(err)
-        }
-        guard let stream = streamRaw else { throw InstallFailure(message: L("InstallationProxy 流句柄为空")) }
-        defer { idevice_stream_free(stream) }
-
-        let connection = AtcConnection(adapterStream: stream, log: log)
-        switch AtcHandshake.performRSDCheckin(connection: connection, label: "3uFPSync",
-                                              cancelToken: cancelToken, timeout: 15, log: log) {
-        case .failure(let failure):
-            throw InstallFailure(message: failure.message)
-        case .success:
-            break
         }
 
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
@@ -566,44 +542,6 @@ extension InstallEngine {
         }
     }
 
-    private static func silentRSDServicePort(handshake: OpaquePointer, name: String) -> UInt16? {
-        var info: UnsafeMutablePointer<CRsdService>? = nil
-        let err = name.withCString { rsd_get_service_info(handshake, $0, &info) }
-        if let err {
-            idevice_error_free(err)
-            return nil
-        }
-        guard let info else { return nil }
-        defer { rsd_free_service(info) }
-        return info.pointee.port
-    }
-
-    // MARK: - Device info
-
-    private static func readDeviceInfo(adapter: OpaquePointer, handshake: OpaquePointer,
-                                       log: @escaping (String) -> Void) throws -> DeviceInfo {
-        var client: OpaquePointer? = nil
-        if let err = lockdownd_connect_rsd(adapter, handshake, &client) {
-            throw ffiFailure(err)
-        }
-        guard let client else { throw InstallFailure(message: L("lockdown 句柄为空")) }
-        defer { lockdownd_client_free(client) }
-
-        var info = DeviceInfo()
-        info.productVersion = lockdownString(client: client, key: "ProductVersion", domain: nil, log: log)
-        info.udid = lockdownString(client: client, key: "UniqueDeviceID", domain: nil, log: log)
-        info.productType = lockdownString(client: client, key: "ProductType", domain: nil, log: log)
-        info.buildVersion = lockdownString(client: client, key: "BuildVersion", domain: nil, log: log)
-        let domain = "com.apple.mobile.iTunes"
-        info.fairPlayCertificate = lockdownData(client: client, key: "FairPlayCertificate",
-                                                domain: domain, log: log)
-        info.fairPlayDeviceType = lockdownUInt(client: client, key: "FairPlayDeviceType",
-                                               domain: domain, log: log)
-        info.keyTypeSupportVersion = lockdownUInt(client: client, key: "KeyTypeSupportVersion",
-                                                  domain: domain, log: log)
-        return info
-    }
-
     private static func lockdownString(client: OpaquePointer, key: String, domain: String?,
                                        log: @escaping (String) -> Void) -> String? {
         var value: plist_t? = nil
@@ -664,21 +602,6 @@ extension InstallEngine {
     static func isValidIPv4(_ ip: String) -> Bool {
         var addr = in_addr()
         return inet_pton(AF_INET, ip, &addr) == 1
-    }
-
-    private static func rsdServicePort(handshake: OpaquePointer, name: String,
-                                       log: @escaping (String) -> Void) -> UInt16? {
-        var info: UnsafeMutablePointer<CRsdService>? = nil
-        let err = name.withCString { rsd_get_service_info(handshake, $0, &info) }
-        if let err {
-            log(String(format: L("rsd_get_service_info %@ 失败：%@"), String(name), String(AfcIO.describe(err))))
-            idevice_error_free(err)
-            return nil
-        }
-        guard let info else { return nil }
-        defer { rsd_free_service(info) }
-        log("RSD \(name) port=\(info.pointee.port) usesRemoteXPC=\(info.pointee.uses_remote_xpc)")
-        return info.pointee.port
     }
 
     private static func ffiFailure(_ err: UnsafeMutablePointer<IdeviceFfiError>) -> InstallFailure {

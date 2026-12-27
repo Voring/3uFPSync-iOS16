@@ -1,8 +1,10 @@
 name: build-ipa
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
 permissions:
-  contents: read
+  contents: read  # the build job only reads; the release job asks for write
 jobs:
   build:
     runs-on: xcode-27
@@ -93,3 +95,44 @@ jobs:
           name: FPSync-ipa
           path: FPSync-unsigned.ipa
           retention-days: 14
+
+  # Publishes the freshly built IPA as a GitHub Release. Runs on the cheap
+  # Ubuntu runner, so it never takes a macOS slot. Tag = v<MARKETING_VERSION>,
+  # body = RELEASE_NOTES.md (falls back to the version title).
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: FPSync-ipa
+      - name: Read version
+        id: version
+        run: |
+          set -e
+          VERSION=$(grep -m1 'MARKETING_VERSION' project.yml | sed -E 's/.*"([^"]+)".*/\1/')
+          BUILD=$(grep -m1 'CURRENT_PROJECT_VERSION' project.yml | sed -E 's/.*"([^"]+)".*/\1/')
+          test -n "$VERSION"
+          test -n "$BUILD"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ steps.version.outputs.version }}
+          TITLE: ${{ steps.version.outputs.version }}(${{ steps.version.outputs.build }})
+        run: |
+          set -e
+          NOTES="$TITLE"
+          if [ -f RELEASE_NOTES.md ]; then NOTES=$(cat RELEASE_NOTES.md); fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists: refreshing asset and notes."
+            gh release upload "$TAG" FPSync-unsigned.ipa --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create "$TAG" FPSync-unsigned.ipa --title "$TITLE" --notes "$NOTES"
+          fi
