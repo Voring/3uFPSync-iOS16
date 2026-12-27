@@ -41,7 +41,8 @@ final class AtcConnection {
     private let log: (String) -> Void
     private var pending = Data()
 
-    /// RSD adapter stream (from `adapter_connect`).
+    /// FFI stream (from `adapter_connect` for RSD, or `idevice_to_stream` for a
+/// classic service port that already had `idevice_start_session` run on it).
     ///
     /// FFI quirk in the vendored idevice build: `adapter_connect` hands back a
     /// `ReadWriteOpaque` (a boxed trait object holding the real `StreamHandle`),
@@ -51,11 +52,12 @@ final class AtcConnection {
     /// crashes (SIGBUS / poisoned Mutex). The first word of `ReadWriteOpaque` is
     /// the inner `StreamHandle` pointer, so unwrap it once for all I/O; keep the
     /// outer pointer for `idevice_stream_free`.
-    init(adapterStream: OpaquePointer, log: @escaping (String) -> Void) {
+    init(stream: OpaquePointer, ownsStream: Bool = false,
+         log: @escaping (String) -> Void) {
         self.log = log
         let state = CloseState()
         self.closeState = state
-        let innerHandle = AtcConnection.innerStreamHandle(adapterStream)
+        let innerHandle = AtcConnection.innerStreamHandle(stream)
         if innerHandle == nil {
             log(L("ATC adapter 流句柄解包失败（ReadWriteOpaque 为空）"))
         }
@@ -90,10 +92,12 @@ final class AtcConnection {
             return nil
         }
         self.closeTransport = {
-            guard let innerHandle else { return }
-            if let err = adapter_stream_close(innerHandle) {
+            if let innerHandle, let err = adapter_stream_close(innerHandle) {
                 idevice_error_free(err)
             }
+            // `idevice_to_stream` hands over a stream that must be released, and
+            // it already consumed the Idevice handle it came from.
+            if ownsStream { idevice_stream_free(stream) }
         }
     }
 

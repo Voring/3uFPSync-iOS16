@@ -320,10 +320,41 @@ final class LockdownTransport {
                        socklen_t(MemoryLayout<timeval>.size))
             return AtcConnection(socket: socket, log: connectionLog)
         }
+        // TLS services (ATC, installation_proxy) run through the same FFI SSL
+        // stack AFC and heartbeat already use: `idevice_start_session` turns the
+        // service socket secure, and `idevice_to_stream` hands the encrypted
+        // connection over as a plain read/write stream. The hand-rolled CFStream
+        // TLS client this replaces completed the handshake and then saw the
+        // device close (`-9807`) on the first read, for every service it tried.
         let fd = service.fd
-        let channel = try TlsSocket.wrap(fd: fd, pairingData: pairingData, log: connectionLog)
+        var device: OpaquePointer?
+        let label = "3uFPSync"
+        let fdError: UnsafeMutablePointer<IdeviceFfiError>? = label.withCString { text in
+            idevice_from_fd(fd, text, &device)
+        }
+        if let error = Self.take(fdError, "idevice_from_fd(\(name)) 失败") {
+            shutdown(fd, SHUT_RDWR)
+            throw LockdownFailure(message: error.message)
+        }
+        guard let device else {
+            shutdown(fd, SHUT_RDWR)
+            throw LockdownFailure(message: L("免 VPN 直连：服务句柄为空"))
+        }
         releaseSocket(name)
-        return AtcConnection(tls: channel, log: connectionLog)
+        detachDevice(name)
+        if let error = Self.take(idevice_start_session(device, pairRecord, false),
+                                 "\(name) TLS 会话失败") {
+            idevice_free(device)
+            throw LockdownFailure(message: error.message)
+        }
+        var stream: OpaquePointer?
+        // `idevice_to_stream` consumes the Idevice handle.
+        if let error = Self.take(idevice_to_stream(device, &stream), "idevice_to_stream 失败") {
+            throw LockdownFailure(message: error.message)
+        }
+        guard let stream else { throw LockdownFailure(message: L("免 VPN 直连：服务流句柄为空")) }
+        connectionLog(String(format: LD("直连配对：服务 %@ 已启用 FFI TLS 流"), name))
+        return AtcConnection(stream: stream, ownsStream: true, log: connectionLog)
     }
 
     /// Hands the socket to a TLS channel: stop tracking it so `close()` does not
@@ -331,6 +362,13 @@ final class LockdownTransport {
     private func releaseSocket(_ name: String) {
         guard let index = services.lastIndex(where: { $0.name == name }) else { return }
         services[index].fd = -1
+    }
+
+    /// Drops the service's `IdeviceHandle` from the tracked list. Used when the
+    /// handle is consumed (`idevice_to_stream`) or owned by a client.
+    private func detachDevice(_ name: String) {
+        guard let index = services.lastIndex(where: { $0.name == name }) else { return }
+        services[index].device = nil
     }
 
     private func markConsumed(_ name: String) {
@@ -441,7 +479,7 @@ final class DeviceTransport {
         }
         guard let stream else { throw LockdownFailure(message: L("ATC 流句柄为空")) }
         streams.append(stream)
-        return (AtcConnection(adapterStream: stream, log: log), "3uFPSync")
+        return (AtcConnection(stream: stream, log: log), "3uFPSync")
     }
 
     func installationProxyConnection(log: @escaping (String) -> Void) throws
@@ -475,7 +513,7 @@ final class DeviceTransport {
         }
         guard let stream else { throw LockdownFailure(message: L("InstallationProxy 流句柄为空")) }
         streams.append(stream)
-        return (AtcConnection(adapterStream: stream, log: log), "3uFPSync")
+        return (AtcConnection(stream: stream, log: log), "3uFPSync")
     }
 
     func close() {

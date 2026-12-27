@@ -1,4 +1,5 @@
-1.1.1(1) — 修复授权阶段闪退
+1.1.2(1) — ATC 改走 FFI 的 TLS，修复 -9807
 
-- 修复传统 lockdown 通道建立 heartbeat 后闪退：`heartbeat_client_free` 已经连带释放底层服务句柄，心跳线程退出时又对同一句柄释放一次，触发 malloc 的 double free（SIGABRT）。现在句柄只由心跳客户端释放。
-- 保留 1.1.0 的内容：i4 授权通道（`a2-s.i4.cn`，a775 口座）与 3uTools（`a2-s.3u.com`，c1f2 口座）可切换、SINF 双口座互转、两份内置 LocalDevVPN 样本按通道选择、ATC 之前先建立 `com.apple.mobile.heartbeat` 并回应 Marco/Polo、重包移除 `iTunesMetadata.plist`。
+- 传统 lockdown 通道里 ATC / installation_proxy 的 TLS 不再用自写的 CFStream 客户端，改为 `idevice_start_session` + `idevice_to_stream`，与 AFC、heartbeat 用同一套已被设备接受的 SSL 实现。
+- 现象：自写 TLS 在 ATC 上握手完成后立刻被设备断开（`domain=3 code=-9807`），首条消息都收不到；换成 FFI SSL 后可读到 ATC 的 Capabilities…SyncAllowed 启动序列。
+- 保留：i4 / 3uTools 双通道与 a775、c1f2 双口座、两份内置 LocalDevVPN 样本、ATC 前先建立 heartbeat、心跳句柄只由 heartbeat 客户端释放（不再 double free）。
