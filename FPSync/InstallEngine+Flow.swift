@@ -220,7 +220,8 @@ extension InstallEngine {
             let ipaToInstall: URL
             switch source {
             case .localDevVPN:
-                guard let bundled = Bundle.main.url(forResource: bundledLocalDevVPNResource,
+                let provider = configuration.authProvider
+                guard let bundled = Bundle.main.url(forResource: provider.bundledLocalDevVPNResource,
                                                     withExtension: "ipa") else {
                     throw InstallFailure(message: L("内置 LocalDevVPN IPA 缺失"))
                 }
@@ -228,7 +229,8 @@ extension InstallEngine {
                 appName = "LocalDevVPN"
                 bundleID = "com.jkcoxson.LocalDevVPN"
                 let size = (try? bundled.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                log(String(format: L("使用内置 LocalDevVPN IPA（%d 字节，已针对 3u 授权重新个性化）"), Int(size)))
+                log(String(format: LD("使用内置 LocalDevVPN IPA（%d 字节，%@ 授权预个性化包）"),
+                           Int(size), provider.displayName))
                 onEvent(.progress(1.0))
             case .reauthorize:
                 throw InstallFailure(message: L("重新授权流程不应进入 IPA 处理阶段"))
