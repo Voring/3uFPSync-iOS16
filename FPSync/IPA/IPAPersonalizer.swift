@@ -125,25 +125,22 @@ enum IPAPersonalizer {
             log(L("IPA 中没有 SINF：拒绝安装未加密 / 已解密的 IPA"))
             throw IPAPersonalizerError.unencryptedIPA
         }
-        // App Store 靠 `iTunesMetadata.plist`（itemId / bundleid）把已安装的 App
-        // 关联到账号的购买记录；整份删掉会让 App Store 显示「未下载」。所以这里
-        // 保留条目、只清购买者身份字段（AppleID / DSPersonID / 下载账号信息）。
-        var drop: Set<Int> = []
-        if stripMetadata {
-            for i in archive.entries.indices
-            where archive.entries[i].nameString.lowercased().hasSuffix("itunesmetadata.plist") {
-                let name = archive.entries[i].nameString
-                if let scrubbed = try? Self.scrubbedStoreMetadata(from: archive, index: i) {
-                    replacements[i] = scrubbed
-                    log(String(format: L("保留 %@ 并清除账号字段（%d 字节）"),
-                               name, Int(scrubbed.count)))
-                } else {
-                    drop.insert(i)
-                    log(String(format: L("匿名化：移除 %@"), name))
-                }
+        // 原样保留 iTunesMetadata.plist（与上游一致）。App Store 靠它把已安装的
+        // App 关联到商店记录：整份删除、或改动里面的字段，都可能让它显示
+        // 「未下载」，所以这里一个字节都不改。
+        let storeMetadataIndices = archive.entries.indices.filter {
+            archive.entries[$0].nameString.lowercased().hasSuffix("itunesmetadata.plist")
+        }
+        if storeMetadataIndices.isEmpty {
+            log(L("源包内没有 iTunesMetadata.plist：无法凭空生成，App Store 仍会显示未下载"))
+        } else {
+            for i in storeMetadataIndices {
+                log(String(format: L("原样保留 %@（%d 字节）"),
+                           String(archive.entries[i].nameString),
+                           Int(archive.entries[i].uncompressedSize)))
             }
         }
-        try ZipArchive.writeRewritten(archive: archive, replacements: replacements, drop: drop, outputURL: outputURL, log: log)
+        try ZipArchive.writeRewritten(archive: archive, replacements: replacements, outputURL: outputURL, log: log)
         log(String(format: L("已输出：%@"), String(outputURL.path)))
 
         return IPAPersonalizeResult(
@@ -169,41 +166,6 @@ enum IPAPersonalizer {
         } catch {
             log(String(format: L("读取 Info.plist 失败（忽略）：%@"), String(error.localizedDescription)))
             return (nil, nil)
-        }
-    }
-
-    /// 购买者身份字段：整份登记的账号、下载账号信息与密码令牌。`itemId`、
-    /// bundle id、版本这些用来做商店关联的字段一律保留。
-    private static let storeIdentityKeys: Set<String> = [
-        "AppleID", "DSPersonID", "iTunesAccount", "AppleIDPasswordToken",
-        "com.apple.iTunesStore.downloadInfo", "downloadInfo", "AccountInfo",
-        "DownloadInfo", "PurchaserEmail", "OwnerName",
-    ]
-
-    private static func scrubbedStoreMetadata(from archive: ZipArchive, index: Int) throws -> Data? {
-        let data = try archive.readEntryPayload(index: index, maxBytes: maxInfoPlistBytes)
-        guard var dict = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
-            return nil
-        }
-        scrubIdentity(&dict)
-        return try PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0)
-    }
-
-    private static func scrubIdentity(_ dict: inout [String: Any]) {
-        for key in dict.keys.filter({ storeIdentityKeys.contains($0) }) {
-            dict.removeValue(forKey: key)
-        }
-        for (key, value) in dict {
-            if var nested = value as? [String: Any] {
-                scrubIdentity(&nested)
-                dict[key] = nested
-            } else if let list = value as? [Any] {
-                dict[key] = list.map { item -> Any in
-                    guard var nested = item as? [String: Any] else { return item }
-                    scrubIdentity(&nested)
-                    return nested
-                }
-            }
         }
     }
 

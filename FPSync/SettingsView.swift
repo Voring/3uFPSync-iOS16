@@ -138,7 +138,7 @@ struct SettingsView: View {
         } header: {
             Text(L("授权服务"))
         } footer: {
-            Text(L("3uTools：c1f2 包，由 a2-s.3u.com 授权。i4：a775 包，由 a2-s.i4.cn 授权。两条通道都能用内置密钥在 c1f2 与 a775 之间互相转换，原始加密包需先填源凭证再重包（会保留 iTunesMetadata 并清除账号字段）。切换后请重新授权，安装时按所选通道重新个性化。"))
+            Text(L("3uTools：c1f2 包，由 a2-s.3u.com 授权。i4：a775 包，由 a2-s.i4.cn 授权。两条通道都能用内置密钥在 c1f2 与 a775 之间互相转换，原始加密包需先填源凭证再重包（原样保留 iTunesMetadata）。切换后请重新授权，安装时按所选通道重新个性化。"))
                 .font(.rowCaption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

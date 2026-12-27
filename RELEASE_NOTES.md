@@ -1,7 +1,7 @@
-1.1.7(1) — 保留 iTunesMetadata（清账号字段），App Store 可认出已安装
+1.1.8(1) — iTunesMetadata.plist 原样保留，跟原版包一致
 
-- 现象：同一台设备上，别的工具装的 App 在 App Store 里显示「打开」，我们用重包后的 IPA 装的 App 显示「未下载」。
-- 原因：App Store 是用 `Payload/*.app/iTunesMetadata.plist` 里的 `itemId` / bundle id 把已安装的 App 关联到账号购买记录；之前重包把这整份 plist 删了（匿名化），App Store 就当成侧载应用。
-- 改法：保留 `iTunesMetadata.plist`，只删购买者身份字段（`AppleID`、`DSPersonID`、`iTunesAccount`、`com.apple.iTunesStore.downloadInfo`、`AccountInfo` 等，含嵌套层），`itemId`、bundle id、版本这些关联字段原样保留。
-- 说明：仍要求设备当前登录的 Apple ID 买过这款 App，才会显示「打开」；`SC_Info` 重新个性化与此无关。
-- 不变：授权（heartbeat → ATC → AFC）与安装链路（AFC 探针 + installation_proxy）。
+- 1.1.7 的做法（保留条目、清除 AppleID 等账号字段）实测后 App Store 仍显示「未下载」，设备上也查不到这个文件，不再做任何改动。
+- 改回与上游一致：重包时 `Payload/*.app/iTunesMetadata.plist` **原样透传，一个字节都不改**（之前是被整份删掉，1.1.7 是改字段，两种都会让 App Store 认不出）。
+- 新增两条日志：源包里是否带这个文件（`原样保留 …（N 字节）` / `源包内没有 iTunesMetadata.plist…`）。如果源包本来就没有，任何工具都无法凭空生成，App Store 只能显示未下载。
+- 设置页说明同步改成「原样保留 iTunesMetadata」。
+- 不变：授权与安装链路。
