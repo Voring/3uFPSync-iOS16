@@ -144,8 +144,9 @@ final class TlsSocket {
                 log(String(format: LD("直连配对：TLS 握手失败 %@"), detail))
                 throw LockdownFailure(message: String(format: L("TLS 握手失败：%@"), detail))
             }
-            if readStatus == .openCompleted || readStatus == .open,
-               writeStatus == .openCompleted || writeStatus == .open {
+            // `.open` is what a CFStream reports once the TLS handshake has
+            // finished; while it is still negotiating the status stays `.opening`.
+            if readStatus == .open, writeStatus == .open {
                 return
             }
             CFRunLoopRunInMode(mode, 0.05, true)
