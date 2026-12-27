@@ -35,6 +35,11 @@ final class LockdownTransport {
     private var services: [LockdownService] = []
     /// Whether `com.apple.atc` announced `EnableServiceSSL` on this device.
     private(set) var atcAnnouncedTLS = false
+    /// Marco/Polo link. `com.apple.atc` hangs up on its first message when the
+    /// same host has no heartbeat connection open, so it is started once and
+    /// kept alive for the whole install.
+    private var heartbeat: DirectHeartbeat?
+    private var heartbeatFd: Int32 = -1
     private let pairingData: Data
     private let log: (String) -> Void
     private var closed = false
@@ -233,6 +238,54 @@ final class LockdownTransport {
         return service
     }
 
+    /// Starts `com.apple.mobile.heartbeat` and answers Marco/Polo.
+    ///
+    /// AirTraffic closes `com.apple.atc` on the first message unless a
+    /// heartbeat link from the same host is open (the phone logs
+    /// `Watching: ... [pid=.. (atc ..)]` per link), which is exactly what a
+    /// silent `-9807 closed` after a successful TLS handshake looks like.
+    @discardableResult
+    func ensureHeartbeat(log heartbeatLog: @escaping (String) -> Void) -> Bool {
+        if heartbeat?.isAnswering == true { return true }
+        heartbeat?.stop()
+        do {
+            let service = try startService("com.apple.mobile.heartbeat", tls: true)
+            guard let device = service.device else {
+                throw LockdownFailure(message: L("免 VPN 直连：heartbeat 句柄为空"))
+            }
+            // The heartbeat thread owns the socket and the handle from here on.
+            detachHeartbeatSocket(service.name)
+            var client: OpaquePointer?
+            if let error = Self.take(heartbeat_new(device, &client), "heartbeat_new 失败") {
+                idevice_free(device)
+                throw error
+            }
+            guard let client else {
+                idevice_free(device)
+                throw LockdownFailure(message: L("免 VPN 直连：heartbeat 句柄为空"))
+            }
+            let started = DirectHeartbeat(client: client, device: device, log: heartbeatLog)
+            let answered = started.waitUntilAnswered(timeout: 5)
+            heartbeat = started
+            heartbeatLog(String(format: LD("直连配对：heartbeat 已启动 answered=%@"),
+                                String(describing: answered)))
+            return answered
+        } catch {
+            heartbeatLog(String(format: LD("直连配对：heartbeat 启动失败（%@）"),
+                                error.localizedDescription))
+            return false
+        }
+    }
+
+    /// Hands the heartbeat socket to its own thread: stop tracking it so
+    /// `close()` does not shut the descriptor down or free the handle twice.
+    private func detachHeartbeatSocket(_ name: String) {
+        guard let index = services.lastIndex(where: { $0.name == name }) else { return }
+        heartbeatFd = services[index].fd
+        services[index].fd = -1
+        services[index].device = nil
+    }
+
     /// AFC over the classic service. The FFI client takes the Idevice handle.
     func afcClient() throws -> OpaquePointer {
         let service = try startService("com.apple.afc", tls: true)
@@ -288,6 +341,12 @@ final class LockdownTransport {
     func close() {
         guard !closed else { return }
         closed = true
+        heartbeat?.stop()
+        if heartbeatFd >= 0 {
+            shutdown(heartbeatFd, SHUT_RDWR)
+            heartbeatFd = -1
+        }
+        heartbeat = nil
         for service in services {
             if let device = service.device { idevice_free(device) }
             if service.fd >= 0 { shutdown(service.fd, SHUT_RDWR) }
@@ -361,6 +420,9 @@ final class DeviceTransport {
     func atcConnection(log: @escaping (String) -> Void) throws
         -> (connection: AtcConnection, rsdCheckinLabel: String?) {
         if let lockdown {
+            // Heartbeat first: without it the device drops ATC on the first
+            // message (TLS handshake succeeds, then an immediate -9807).
+            lockdown.ensureHeartbeat(log: log)
             let connection = try lockdown.streamConnection(service: "com.apple.atc", log: log)
             return (connection, nil)
         }
